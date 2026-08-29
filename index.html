@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>HydroGrow — Hydroponic Assistant v22</title>
+<title>HydroGrow — Hydroponic Assistant v24</title>
 <style>
   :root {
     --bg:#f2f0eb;--card:#ffffff;--card-alt:#f8f7f4;--primary:#3a6b35;--primary-light:#e8f0e7;--primary-dark:#2a4d27;
@@ -425,11 +425,14 @@ function icsDateTime(d,h){return`${icsDate(d)}T${String(h||9).padStart(2,"0")}00
 
 function getMilestones(){
   const c=getCrop(),sys=getSys();
+  // Systems that don't require transplanting: All-in-One, Kratky, Vertical Tower
+  const noTransplant = sys.id === "aio" || sys.id === "kratky" || sys.id === "tower";
   const m=[
     {label:"Planted",startDay:0,endDay:0,color:"var(--primary)",desc:`Plant ${c.name} in your ${sys.short} system. Initial setup — add seedling-strength nutrients.`},
     {label:"Germination Complete",startDay:c.germ[0],endDay:c.germ[1],color:"#6aaf65",desc:`${c.name} should be sprouted. Check for healthy seedlings and thin if needed.`},
   ];
-  if(c.trans[1]>0) m.push({label:"Transplant Ready",startDay:c.trans[0],endDay:c.trans[1],color:"var(--water)",desc:`Seedlings ready for transplant into main ${sys.short} system. Move to vegetative nutrient strength.`});
+  // Transplant: a 3-day window starting at trans[0]. Skipped for no-transplant systems.
+  if(c.trans[1]>0 && !noTransplant) m.push({label:"Transplant Window",startDay:c.trans[0],endDay:c.trans[0]+2,color:"var(--water)",desc:`Good 3-day window to transplant ${c.name} seedlings into main ${sys.short} system. Move to vegetative nutrient strength.`});
   m.push({label:"First Harvest",startDay:c.harvest[0],endDay:c.harvest[0],color:"var(--accent)",desc:`${c.name} should be ready for first harvest!`});
   m.push({label:"Peak Harvest Window",startDay:c.harvest[0],endDay:c.harvest[1],color:"#b8860b",desc:`Peak harvest period. Harvest regularly for best quality.`});
   return m.map(ms=>({...ms,startDate:addDays(state.plantDate,ms.startDay),endDate:addDays(state.plantDate,ms.endDay)}));
@@ -527,7 +530,7 @@ function renderDashboard(c,sys){
     ${(function(){var f=c.fit?c.fit[state.system]:3;var labels={4:{txt:"Excellent Fit",bg:"#2d8a4e",icon:"✅",desc:"This crop thrives in this system"},3:{txt:"Good Fit",bg:"#6aaf65",icon:"✓",desc:"Works well with proper setup"},2:{txt:"Workable",bg:"#b8860b",icon:"⚠️",desc:"Possible but has known challenges"},1:{txt:"Not Recommended",bg:"#a94442",icon:"❌",desc:"Choose a different system for this crop"}};var l=labels[f]||labels[3];return `<div class="full-width" style="background:${l.bg};border-radius:12px;padding:14px 20px;color:#fff;display:flex;align-items:center;gap:14px"><span style="font-size:28px">${l.icon}</span><div><div style="font-size:16px;font-weight:700">${l.txt} — ${c.name} in ${sys.short}</div><div style="font-size:13px;opacity:0.9">${l.desc}</div>${SPEED_NOTES[c.cat]&&SPEED_NOTES[c.cat][state.system]?`<div style="font-size:12px;opacity:0.85;margin-top:4px;font-style:italic">${SPEED_NOTES[c.cat][state.system]}</div>`:""}</div></div>`})()}
     ${mc("📅","Harvest Timeline",`<div style="display:flex;gap:16px;flex-wrap:wrap">
       <div><div class="small-note" style="margin-top:0">Germination</div><div class="big-num mono" style="color:var(--primary)">${c.germ[0]}–${c.germ[1]}d</div></div>
-      ${c.trans[1]>0?`<div><div class="small-note" style="margin-top:0">Transplant Ready</div><div class="big-num mono" style="color:var(--accent)">${c.trans[0]}–${c.trans[1]}d</div></div>`:''}
+      ${c.trans[1]>0 && !(state.system==="aio"||state.system==="kratky"||state.system==="tower")?`<div><div class="small-note" style="margin-top:0">Transplant Ready</div><div class="big-num mono" style="color:var(--accent)">${c.trans[0]}–${c.trans[1]}d</div></div>`:''}
       <div><div class="small-note" style="margin-top:0">Harvest</div><div class="big-num mono">${c.harvest[0]}–${c.harvest[1]}d</div></div>
     </div>`)}
     ${(function(){
@@ -1003,19 +1006,90 @@ function saveGrows(grows) {
 }
 function genId() { return "g" + Date.now() + Math.random().toString(36).substr(2,4); }
 
+// Multi-crop grow helpers (v23)
+// Backward-compat: old grows have `cropId` (string), new grows have `cropIds` (array).
+function getGrowCropIds(grow) {
+  if (grow.cropIds && grow.cropIds.length) return grow.cropIds;
+  if (grow.cropId) return [grow.cropId];
+  return [];
+}
+function getGrowCrops(grow) {
+  return getGrowCropIds(grow).map(id => CROPS.find(cr => cr.id === id)).filter(Boolean);
+}
+// Widest-band (union) ranges across a set of crops
+function getUnionRanges(crops) {
+  if (!crops.length) return {pH:[5.5,6.5], ec:[0.8,1.5], wTemp:[65,72], aTemp:[60,75]};
+  return {
+    pH:    [Math.min(...crops.map(c=>c.pH[0])),    Math.max(...crops.map(c=>c.pH[1]))],
+    ec:    [Math.min(...crops.map(c=>c.ec[0])),    Math.max(...crops.map(c=>c.ec[1]))],
+    wTemp: [Math.min(...crops.map(c=>c.wTemp[0])), Math.max(...crops.map(c=>c.wTemp[1]))],
+    aTemp: [Math.min(...crops.map(c=>c.aTemp[0])), Math.max(...crops.map(c=>c.aTemp[1]))],
+  };
+}
+// Stage-aware ideal ranges across multiple crops (union)
+function getUnionIdealForStage(crops, stageName) {
+  if (!crops.length) return {pH:[5.5,6.5], ec:[0.8,1.5]};
+  const ideals = crops.map(c => getIdealForStage(c, stageName));
+  return {
+    pH: [Math.min(...ideals.map(i=>i.pH[0])), Math.max(...ideals.map(i=>i.pH[1]))],
+    ec: [Math.min(...ideals.map(i=>i.ec[0])), Math.max(...ideals.map(i=>i.ec[1]))],
+  };
+}
+// Compatibility: crops must have overlapping ranges in every dimension.
+// Returns { compatible: bool, issues: [string] }
+function checkCropCompatibility(crops) {
+  if (crops.length < 2) return {compatible:true, issues:[]};
+  const dims = [
+    {key:"pH",    label:"pH"},
+    {key:"ec",    label:"EC"},
+    {key:"wTemp", label:"water temp"},
+    {key:"aTemp", label:"air temp"},
+  ];
+  const issues = [];
+  for (const d of dims) {
+    const lo = Math.max(...crops.map(c => c[d.key][0]));
+    const hi = Math.min(...crops.map(c => c[d.key][1]));
+    if (lo > hi) {
+      const details = crops.map(c => c.name + " " + c[d.key][0] + "\u2013" + c[d.key][1]).join(", ");
+      issues.push(d.label + " ranges don't overlap (" + details + ")");
+    }
+  }
+  return {compatible: issues.length === 0, issues};
+}
+
 // Journal sub-views: "list" | "detail" | "new"
 if (!state.journalView) state.journalView = "list";
 if (!state.journalGrowId) state.journalGrowId = null;
 if (!state.journalChart) state.journalChart = "pH";
 
-function startNewGrow(name, cropId, systemId, plantDate) {
+function startNewGrow(name, cropIds, systemId, plantDate) {
+  // cropIds: array of crop id strings (v23+). Also stores cropId=first for backward-read compat.
+  const ids = Array.isArray(cropIds) ? cropIds : [cropIds];
   const grows = loadGrows();
   grows.push({
-    id: genId(), name: name, cropId: cropId, systemId: systemId,
+    id: genId(), name: name, cropIds: ids, cropId: ids[0], systemId: systemId,
     plantDate: plantDate, status: "active", entries: []
   });
   saveGrows(grows);
   state.journalView = "list";
+  render();
+}
+
+// Update an existing grow's editable fields (name, cropIds, systemId, plantDate).
+// Preserves entries, status, equipment flags, and id.
+function updateGrow(growId, updates) {
+  const grows = loadGrows();
+  const g = grows.find(x => x.id === growId);
+  if (!g) return;
+  if (updates.name !== undefined) g.name = updates.name;
+  if (updates.cropIds !== undefined) {
+    g.cropIds = updates.cropIds;
+    g.cropId = updates.cropIds[0]; // keep back-compat field in sync
+  }
+  if (updates.systemId !== undefined) g.systemId = updates.systemId;
+  if (updates.plantDate !== undefined) g.plantDate = updates.plantDate;
+  saveGrows(grows);
+  state.journalView = "detail";
   render();
 }
 
@@ -1101,7 +1175,9 @@ function importJournal(input) {
 }
 
 function getGrowStage(grow) {
-  const crop = CROPS.find(cr => cr.id === grow.cropId);
+  // Uses the primary (first) crop as the stage reference for multi-crop grows.
+  const crops = getGrowCrops(grow);
+  const crop = crops[0];
   if (!crop) return {stage:"Unknown",day:0};
   const now = new Date();
   const planted = new Date(grow.plantDate + "T12:00:00");
@@ -1467,6 +1543,12 @@ function renderJournal() {
     return;
   }
 
+  if (state.journalView === "edit" && state.journalGrowId) {
+    const grow = grows.find(g => g.id === state.journalGrowId);
+    if (grow) { renderEditGrow(grow); return; }
+    state.journalView = "list";
+  }
+
   if (state.journalView === "detail" && state.journalGrowId) {
     const grow = grows.find(g => g.id === state.journalGrowId);
     if (grow) { renderGrowDetail(grow); return; }
@@ -1478,21 +1560,33 @@ function renderJournal() {
   const completed = grows.filter(g => g.status === "completed");
 
   function growCard(g) {
-    const crop = CROPS.find(cr => cr.id === g.cropId) || {icon:"?",name:"Unknown"};
+    const crops = getGrowCrops(g);
+    const primary = crops[0] || {icon:"?",name:"Unknown"};
     const sys = SYSTEMS.find(s => s.id === g.systemId) || {short:"?"};
     const stage = getGrowStage(g);
     const lastEntry = g.entries.length ? g.entries[g.entries.length-1] : null;
+    const iconStack = crops.length > 1
+      ? crops.slice(0,3).map(c => `<span style="font-size:22px">${c.icon}</span>`).join("")
+      : `<span style="font-size:28px">${primary.icon}</span>`;
+    const cropLabel = crops.length > 1
+      ? (crops.length <= 2
+          ? crops.map(c=>c.name).join(" + ")
+          : crops[0].name + " + " + (crops.length-1) + " more")
+      : primary.name;
+    const isFuture = stage.day < 0;
+    const dayLabel = isFuture ? "In " + Math.abs(stage.day) + " days" : "Day " + stage.day;
+    const plantLabel = isFuture ? "Planting" : "Planted";
     return `<div onclick="state.journalView='detail';state.journalGrowId='${g.id}';render()" style="background:var(--card-alt);border-radius:10px;padding:16px;border:1px solid var(--border);cursor:pointer;transition:all .15s">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
-        <span style="font-size:28px">${crop.icon}</span>
-        <div style="flex:1">
+        <div style="display:flex;gap:2px;align-items:center">${iconStack}</div>
+        <div style="flex:1;min-width:0">
           <div style="font-size:15px;font-weight:700">${g.name}</div>
-          <div style="font-size:12px;color:var(--text-muted)">${crop.name} / ${sys.short} / Day ${stage.day}</div>
+          <div style="font-size:12px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${cropLabel} / ${sys.short} / ${dayLabel}</div>
         </div>
         <span class="tag${g.status==='active'?' blue':''}">${stage.stage}</span>
       </div>
       <div style="display:flex;gap:16px;font-size:12px;color:var(--text-muted)">
-        <span>Planted: ${new Date(g.plantDate+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"})}</span>
+        <span>${plantLabel}: ${new Date(g.plantDate+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"})}</span>
         <span>${g.entries.length} entries</span>
         ${lastEntry?`<span>Last: ${new Date(lastEntry.date).toLocaleDateString("en-US",{month:"short",day:"numeric"})}</span>`:""}
       </div>
@@ -1534,58 +1628,181 @@ function renderJournal() {
     </div>`;
 }
 
+// Recomputes compatibility warning + selection count in the New Grow form.
+// Called on every checkbox change.
+function updateNewGrowCompat() {
+  const boxes = document.querySelectorAll(".jCropCheck");
+  const selected = [];
+  boxes.forEach(b => { if (b.checked) selected.push(b.value); });
+  const countEl = document.getElementById("jCropCount");
+  if (countEl) {
+    countEl.textContent = selected.length === 0
+      ? "None selected"
+      : selected.length === 1 ? "1 crop selected" : selected.length + " crops selected";
+  }
+  const warnEl = document.getElementById("jCompatWarn");
+  if (!warnEl) return;
+  if (selected.length < 2) { warnEl.style.display = "none"; warnEl.innerHTML = ""; return; }
+  const crops = selected.map(id => CROPS.find(cr => cr.id === id)).filter(Boolean);
+  const compat = checkCropCompatibility(crops);
+  if (compat.compatible) {
+    warnEl.style.display = "block";
+    warnEl.style.background = "var(--card-alt)";
+    warnEl.style.borderColor = "var(--primary)";
+    warnEl.style.color = "var(--text)";
+    warnEl.innerHTML = '<strong style="color:var(--primary)">\u2713 Compatible.</strong> These crops share overlapping pH, EC, and temperature ranges.';
+  } else {
+    warnEl.style.display = "block";
+    warnEl.style.background = "var(--danger-bg)";
+    warnEl.style.borderColor = "var(--danger-text)";
+    warnEl.style.color = "var(--danger-text)";
+    warnEl.innerHTML = '<strong>\u26a0 Compatibility warning.</strong> You can still start this grow, but expect compromises:<ul style="margin:6px 0 0 18px;padding:0;font-size:12px;line-height:1.5">'
+      + compat.issues.map(i => "<li>" + i + "</li>").join("")
+      + '</ul>';
+  }
+}
+
 function renderNewGrow() {
   const today = new Date().toISOString().split("T")[0];
+  const cropCheckboxes = CATEGORIES.map(cat => {
+    const items = CROPS.filter(cr => cr.cat === cat);
+    if (!items.length) return "";
+    return '<div style="margin-bottom:10px">'
+      + '<div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;margin-bottom:6px">' + cat + '</div>'
+      + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">'
+      + items.map(cr =>
+          '<label style="display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--card);cursor:pointer;font-size:13px">'
+          + '<input type="checkbox" class="jCropCheck" value="' + cr.id + '" onchange="updateNewGrowCompat()"> '
+          + '<span style="font-size:16px">' + cr.icon + '</span> '
+          + '<span>' + cr.name + '</span>'
+          + '</label>'
+        ).join("")
+      + '</div></div>';
+  }).join("");
+
   document.getElementById("mainContent").innerHTML = `
-    <div class="mc" style="max-width:600px;margin:0 auto">
+    <div class="mc" style="max-width:720px;margin:0 auto">
       <div class="mc-h"><span style="font-size:18px">\u{1f331}</span><span class="mc-l">Start a New Grow</span></div>
       <div style="display:flex;flex-direction:column;gap:16px">
         <div>
           <div class="detail-label">Grow Name</div>
-          <input id="jName" type="text" placeholder="e.g., Lettuce Bucket 1" value="" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
+          <input id="jName" type="text" placeholder="e.g., Tank 4 - Salad Mix" value="" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
         </div>
-        <div style="display:flex;gap:16px;flex-wrap:wrap">
-          <div style="flex:1;min-width:180px">
-            <div class="detail-label">Crop</div>
-            <select id="jCrop" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
-              ${CATEGORIES.map(cat => {
-                const items = CROPS.filter(cr=>cr.cat===cat);
-                if(!items.length) return "";
-                return '<optgroup label="'+cat+'">'+items.map(cr=>'<option value="'+cr.id+'">'+cr.icon+" "+cr.name+'</option>').join("")+"</optgroup>";
-              }).join("")}
-            </select>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px">
+            <div class="detail-label" style="margin:0">Crops <span style="font-weight:400;color:var(--text-muted);text-transform:none;font-size:11px">(select one or more)</span></div>
+            <div id="jCropCount" style="font-size:11px;color:var(--text-muted);font-weight:600">None selected</div>
           </div>
+          <div style="background:var(--card-alt);border:1px solid var(--border);border-radius:8px;padding:12px;max-height:280px;overflow-y:auto">
+            ${cropCheckboxes}
+          </div>
+          <div id="jCompatWarn" style="display:none;margin-top:8px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);font-size:13px;line-height:1.5"></div>
+        </div>
+
+        <div style="display:flex;gap:16px;flex-wrap:wrap">
           <div style="flex:1;min-width:180px">
             <div class="detail-label">System</div>
             <select id="jSys" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
               ${SYSTEMS.map(s=>'<option value="'+s.id+'"'+(s.id==="dwc"?" selected":"")+'>'+s.short+'</option>').join("")}
             </select>
           </div>
+          <div style="flex:1;min-width:180px">
+            <div class="detail-label">Plant Date</div>
+            <input id="jDate" type="date" value="${today}" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
+          </div>
         </div>
-        <div>
-          <div class="detail-label">Plant Date</div>
-          <input id="jDate" type="date" value="${today}" style="padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
-        </div>
+
         <div style="display:flex;gap:10px;margin-top:8px">
-          <button onclick="const n=document.getElementById('jName').value;const cr=document.getElementById('jCrop').value;const sy=document.getElementById('jSys').value;const d=document.getElementById('jDate').value;if(!n.trim()){alert('Give your grow a name');return;}startNewGrow(n.trim(),cr,sy,d)" style="padding:10px 24px;border-radius:8px;border:none;background:var(--primary);color:#fff;font-weight:600;font-size:14px;cursor:pointer">Start Grow</button>
+          <button onclick="const n=document.getElementById('jName').value;const ids=[];document.querySelectorAll('.jCropCheck').forEach(b=>{if(b.checked)ids.push(b.value)});const sy=document.getElementById('jSys').value;const d=document.getElementById('jDate').value;if(!n.trim()){alert('Give your grow a name');return;}if(!ids.length){alert('Select at least one crop');return;}startNewGrow(n.trim(),ids,sy,d)" style="padding:10px 24px;border-radius:8px;border:none;background:var(--primary);color:#fff;font-weight:600;font-size:14px;cursor:pointer">Start Grow</button>
           <button onclick="state.journalView='list';render()" style="padding:10px 24px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text-muted);font-size:14px;cursor:pointer">Cancel</button>
         </div>
       </div>
     </div>`;
 }
 
+function renderEditGrow(grow) {
+  const currentIds = getGrowCropIds(grow);
+  const currentSys = grow.systemId || "dwc";
+  const currentDate = grow.plantDate;
+  const cropCheckboxes = CATEGORIES.map(cat => {
+    const items = CROPS.filter(cr => cr.cat === cat);
+    if (!items.length) return "";
+    return '<div style="margin-bottom:10px">'
+      + '<div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;margin-bottom:6px">' + cat + '</div>'
+      + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">'
+      + items.map(cr => {
+          const checked = currentIds.indexOf(cr.id) >= 0 ? " checked" : "";
+          return '<label style="display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--card);cursor:pointer;font-size:13px">'
+            + '<input type="checkbox" class="jCropCheck" value="' + cr.id + '"' + checked + ' onchange="updateNewGrowCompat()"> '
+            + '<span style="font-size:16px">' + cr.icon + '</span> '
+            + '<span>' + cr.name + '</span>'
+            + '</label>';
+        }).join("")
+      + '</div></div>';
+  }).join("");
+
+  document.getElementById("mainContent").innerHTML = `
+    <div class="mc" style="max-width:720px;margin:0 auto">
+      <div class="mc-h"><span style="font-size:18px">\u{270f}\u{fe0f}</span><span class="mc-l">Edit Grow</span></div>
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:16px;padding:8px 12px;background:var(--card-alt);border-radius:6px;border:1px solid var(--border)">Editing keeps all ${grow.entries.length} logged ${grow.entries.length===1?"entry":"entries"}. If you change crops, the "in range" indicators on past readings may re-color based on the new ranges.</div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div>
+          <div class="detail-label">Grow Name</div>
+          <input id="jName" type="text" value="${grow.name.replace(/"/g,'&quot;')}" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
+        </div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px">
+            <div class="detail-label" style="margin:0">Crops <span style="font-weight:400;color:var(--text-muted);text-transform:none;font-size:11px">(select one or more)</span></div>
+            <div id="jCropCount" style="font-size:11px;color:var(--text-muted);font-weight:600">${currentIds.length} crop${currentIds.length===1?"":"s"} selected</div>
+          </div>
+          <div style="background:var(--card-alt);border:1px solid var(--border);border-radius:8px;padding:12px;max-height:280px;overflow-y:auto">
+            ${cropCheckboxes}
+          </div>
+          <div id="jCompatWarn" style="display:none;margin-top:8px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);font-size:13px;line-height:1.5"></div>
+        </div>
+
+        <div style="display:flex;gap:16px;flex-wrap:wrap">
+          <div style="flex:1;min-width:180px">
+            <div class="detail-label">System</div>
+            <select id="jSys" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
+              ${SYSTEMS.map(s=>'<option value="'+s.id+'"'+(s.id===currentSys?" selected":"")+'>'+s.short+'</option>').join("")}
+            </select>
+          </div>
+          <div style="flex:1;min-width:180px">
+            <div class="detail-label">Plant Date</div>
+            <input id="jDate" type="date" value="${currentDate}" style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:14px">
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;margin-top:8px">
+          <button onclick="const n=document.getElementById('jName').value;const ids=[];document.querySelectorAll('.jCropCheck').forEach(b=>{if(b.checked)ids.push(b.value)});const sy=document.getElementById('jSys').value;const d=document.getElementById('jDate').value;if(!n.trim()){alert('Give your grow a name');return;}if(!ids.length){alert('Select at least one crop');return;}updateGrow('${grow.id}',{name:n.trim(),cropIds:ids,systemId:sy,plantDate:d})" style="padding:10px 24px;border-radius:8px;border:none;background:var(--primary);color:#fff;font-weight:600;font-size:14px;cursor:pointer">Save Changes</button>
+          <button onclick="state.journalView='detail';render()" style="padding:10px 24px;border-radius:8px;border:1px solid var(--border);background:var(--card-alt);color:var(--text-muted);font-size:14px;cursor:pointer">Cancel</button>
+        </div>
+      </div>
+    </div>`;
+
+  // Trigger initial compatibility check for the pre-loaded selection
+  setTimeout(updateNewGrowCompat, 0);
+}
+
 function renderGrowDetail(grow) {
-  const crop = CROPS.find(cr => cr.id === grow.cropId) || CROPS[0];
+  const crops = getGrowCrops(grow);
+  const crop = crops[0] || CROPS[0]; // primary, used for stage reference
   const sys = SYSTEMS.find(s => s.id === grow.systemId) || SYSTEMS[0];
   const stage = getGrowStage(grow);
-  const ideal = getIdealForStage(crop, stage.stage);
+  // Union ideal (pH/EC) across all crops for the current stage
+  const ideal = getUnionIdealForStage(crops.length ? crops : [crop], stage.stage);
+  // Union temp ranges across all crops
+  const uni = getUnionRanges(crops.length ? crops : [crop]);
   const chartMetric = state.journalChart || "pH";
 
-  // Adjust ideal ranges for equipment
+  // Adjust ideal ranges for equipment (applied to the union high end)
   const fanBonus = grow.hasFan ? (grow.hasAirstone ? 8 : 5) : 0;
   const airstoneBonus = grow.hasAirstone ? (grow.hasFan ? 6 : 4) : 0;
-  const adjAirTemp = [crop.aTemp[0], crop.aTemp[1] + fanBonus];
-  const adjWaterTemp = [crop.wTemp[0], crop.wTemp[1] + airstoneBonus];
+  const adjAirTemp = [uni.aTemp[0], uni.aTemp[1] + fanBonus];
+  const adjWaterTemp = [uni.wTemp[0], uni.wTemp[1] + airstoneBonus];
 
   const chartConfigs = {
     pH: {range: ideal.pH, label:"pH", unit:"", color:"var(--primary)"},
@@ -1602,8 +1819,8 @@ function renderGrowDetail(grow) {
     const dateStr = d.toLocaleDateString("en-US",{month:"short",day:"numeric"}) + " " + d.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
     const phOk = e.pH >= ideal.pH[0] && e.pH <= ideal.pH[1];
     const ecOk = e.ec >= ideal.ec[0] && e.ec <= ideal.ec[1];
-    const wtOk = e.waterTemp >= crop.wTemp[0] && e.waterTemp <= crop.wTemp[1] + (grow.hasAirstone?(grow.hasFan?6:4):0);
-    const atOk = e.airTemp >= crop.aTemp[0] && e.airTemp <= crop.aTemp[1] + (grow.hasFan?(grow.hasAirstone?8:5):0);
+    const wtOk = e.waterTemp >= uni.wTemp[0] && e.waterTemp <= uni.wTemp[1] + (grow.hasAirstone?(grow.hasFan?6:4):0);
+    const atOk = e.airTemp >= uni.aTemp[0] && e.airTemp <= uni.aTemp[1] + (grow.hasFan?(grow.hasAirstone?8:5):0);
     return `<tr>
       <td style="padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;color:var(--text-muted);white-space:nowrap">${dateStr}</td>
       <td style="padding:8px 10px;border-bottom:1px solid var(--border);font-weight:600;color:${phOk?'var(--primary)':'var(--danger-text)'}">${e.pH?((phOk?'':'⚠ ')+e.pH):"-"}</td>
@@ -1618,27 +1835,39 @@ function renderGrowDetail(grow) {
   document.getElementById("mainContent").innerHTML = `
     <div class="mc">
       <!-- Header -->
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;flex-wrap:wrap;gap:10px">
-        <div style="display:flex;align-items:center;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;flex-wrap:wrap;gap:10px">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1">
           <button onclick="state.journalView='list';state.journalGrowId=null;render()" style="padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--card-alt);color:var(--text-muted);cursor:pointer;font-size:13px">&larr; Back</button>
-          <span style="font-size:30px">${crop.icon}</span>
-          <div>
+          <div style="display:flex;gap:2px;align-items:center">
+            ${(crops.length?crops:[crop]).slice(0,4).map(c => `<span style="font-size:${crops.length>1?'22px':'30px'}">${c.icon}</span>`).join("")}
+          </div>
+          <div style="min-width:0">
             <div style="font-size:18px;font-weight:700">${grow.name}</div>
-            <div style="font-size:12px;color:var(--text-muted)">${crop.name} / ${sys.short} / Day ${stage.day} / ${stage.stage}</div>
+            <div style="font-size:12px;color:var(--text-muted)">${(crops.length?crops:[crop]).map(c=>c.name).join(" + ")} / ${sys.short} / ${stage.day < 0 ? "In " + Math.abs(stage.day) + " days" : "Day " + stage.day} / ${stage.stage}${crops.length>1?" (primary crop)":""}</div>
           </div>
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button onclick="state.journalView='edit';render()" style="padding:6px 14px;border-radius:6px;border:1px solid var(--border);background:var(--card-alt);color:var(--text);font-size:12px;cursor:pointer;font-weight:600">\u{270f}\u{fe0f} Edit</button>
           ${grow.status==="active"?`<button onclick="completeGrow('${grow.id}')" style="padding:6px 14px;border-radius:6px;border:1px solid var(--primary);background:transparent;color:var(--primary);font-size:12px;cursor:pointer;font-weight:600">Mark Complete</button>`:`<button onclick="reactivateGrow('${grow.id}')" style="padding:6px 14px;border-radius:6px;border:1px solid var(--primary);background:transparent;color:var(--primary);font-size:12px;cursor:pointer;font-weight:600">Reactivate</button>`}
           <button onclick="deleteGrow('${grow.id}')" style="padding:6px 14px;border-radius:6px;border:1px solid var(--danger-text);background:transparent;color:var(--danger-text);font-size:12px;cursor:pointer;font-weight:600">Delete</button>
         </div>
       </div>
 
+      ${(() => {
+        if (crops.length < 2) return "";
+        const compat = checkCropCompatibility(crops);
+        if (compat.compatible) return "";
+        return '<div style="background:var(--danger-bg);border:1px solid var(--danger-text);color:var(--danger-text);border-radius:8px;padding:10px 12px;margin-bottom:16px;font-size:12px;line-height:1.5"><strong>\u26a0 Multi-crop compatibility note:</strong> '
+          + compat.issues.join("; ")
+          + '. Ranges below use the widest band across all crops.</div>';
+      })()}
+
       <!-- Ideal ranges for current stage -->
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-bottom:20px">
         <div class="detail-item"><div class="detail-label">Stage pH</div><div class="detail-val mono" style="color:var(--primary)">${ideal.pH[0]}-${ideal.pH[1]}</div></div>
         <div class="detail-item"><div class="detail-label">Stage EC</div><div class="detail-val mono" style="color:var(--accent)">${ideal.ec[0]}-${ideal.ec[1]}</div><div style="font-size:10px;color:var(--text-muted)">${ecToPpm(ideal.ec[0])}-${ecToPpm(ideal.ec[1])} PPM</div></div>
-        <div class="detail-item"><div class="detail-label">Water Temp${grow.hasAirstone?" \u{2728}":""}</div><div class="detail-val mono" style="color:var(--water)">${tempRange(crop.wTemp[0],crop.wTemp[1]+airstoneBonus)}</div></div>
-        <div class="detail-item"><div class="detail-label">Air Temp${grow.hasFan?" \u{2728}":""}</div><div class="detail-val mono" style="color:#8a6aaf">${tempRange(crop.aTemp[0],crop.aTemp[1]+fanBonus)}</div></div>
+        <div class="detail-item"><div class="detail-label">Water Temp${grow.hasAirstone?" \u{2728}":""}</div><div class="detail-val mono" style="color:var(--water)">${tempRange(uni.wTemp[0],uni.wTemp[1]+airstoneBonus)}</div></div>
+        <div class="detail-item"><div class="detail-label">Air Temp${grow.hasFan?" \u{2728}":""}</div><div class="detail-val mono" style="color:#8a6aaf">${tempRange(uni.aTemp[0],uni.aTemp[1]+fanBonus)}</div></div>
       </div>
 
       <!-- Equipment Toggles -->
