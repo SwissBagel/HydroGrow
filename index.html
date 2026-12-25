@@ -3,7 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>HydroGrow — Hydroponic Assistant v24</title>
+<title>HydroGrow — Hydroponic Assistant v25</title>
+<meta name="apple-mobile-web-app-title" content="HydroGrow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#3a6b35">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <style>
   :root {
     --bg:#f2f0eb;--card:#ffffff;--card-alt:#f8f7f4;--primary:#3a6b35;--primary-light:#e8f0e7;--primary-dark:#2a4d27;
@@ -178,6 +184,29 @@
 <div class="crop-header" id="cropHeader"></div>
 <div class="content" id="mainContent"></div>
 <div id="modalRoot"></div>
+<footer class="app-ver">Version <span id="appVer"></span></footer>
+<div id="updBanner" class="upd" role="status" hidden><span>New version available</span><button type="button" onclick="location.reload()">Reload</button></div>
+<style>
+.app-ver{text-align:center;font-size:12px;color:var(--text-muted);padding:18px 12px 28px}
+.upd{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:9999;display:flex;align-items:center;gap:12px;background:var(--primary-dark);color:#fff;padding:10px 10px 10px 16px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:14px;max-width:calc(100vw - 24px)}
+[data-theme="dark"] .upd{background:#3a6b35}
+.upd[hidden]{display:none}
+.upd button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:8px 14px;background:#fff;color:#2a4d27;cursor:pointer}
+</style>
+<script>
+(function(){
+  var APP_VERSION='v25';
+  document.getElementById('appVer').textContent=APP_VERSION;
+  function check(){
+    fetch('version.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){
+      if(j&&j.version&&j.version!==APP_VERSION)document.getElementById('updBanner').hidden=false;
+    }).catch(function(){});
+  }
+  check();
+  document.addEventListener('visibilitychange',function(){if(!document.hidden)check()});
+  setInterval(function(){if(!document.hidden)check()},5*60*1000);
+})();
+</script>
 
 <script>
 // ── CROP DATA ──
